@@ -1,0 +1,63 @@
+# Runs on pull_request_target: GitHub takes the workflow and the checkout from the default branch,
+# and runs it only while an Actions policy of the repository allows this event for this file.
+# Never check out or run the PR head: its VENDORS/ files are read as data only.
+name: Check data converters
+on:
+  pull_request_target:
+    branches: ['qa/release/4.0.0', 'release/4.0.0']
+    paths: ['VENDORS/**']
+permissions:
+  contents: read
+concurrency:
+  group: check-converters-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  check:
+    name: Check data converters
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      PR: ${{ github.event.pull_request.number }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - name: Check out the base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Fetch the PR head as a ref
+        run: git fetch --no-tags origin "+refs/pull/${PR}/head:refs/pr-head"
+      - name: List the changed files
+        run: git diff --raw -z --no-renames "$BASE_SHA...refs/pr-head" > "$RUNNER_TEMP/diff.raw"
+      - name: Find the changed converters
+        run: python3 ci/changed_paths.py "$RUNNER_TEMP/diff.raw" "$RUNNER_TEMP/converters.txt"
+      - name: Refuse symlinks anywhere in VENDORS
+        run: |
+          links="$(git ls-tree -r refs/pr-head -- VENDORS | grep -E '^120000 ' || true)"
+          if [ -n "$links" ]; then
+            echo "This PR has symlinks in VENDORS/, which are not allowed:"
+            printf '%s\n' "$links"
+            exit 1
+          fi
+      - name: Extract VENDORS of the PR as data
+        run: |
+          mkdir "$RUNNER_TEMP/pr"
+          git archive refs/pr-head VENDORS | tar -x -C "$RUNNER_TEMP/pr"
+      - name: Install the validator requirements
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -r requirements.txt
+      - name: Run the unit tests
+        run: '"$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tests'
+      - name: Start ThingsBoard
+        run: |
+          if [ -s "$RUNNER_TEMP/converters.txt" ]; then
+            bash ci/start_tb.sh
+          else
+            echo "No converters changed; ThingsBoard is not started."
+          fi
+      - name: Check the converters
+        run: '"$RUNNER_TEMP/venv/bin/python" data_converters_validator.py --root "$RUNNER_TEMP/pr" --converters "$RUNNER_TEMP/converters.txt"'
