@@ -1,8 +1,10 @@
-# Runs on pull_request_target: the workflow and scripts come from the base branch.
+# Runs on pull_request_target: GitHub takes the workflow and the checkout from the default branch,
+# and runs it only while an Actions policy of the repository allows this event for this file.
 # Never check out or run the PR head: its VENDORS/ files are read as data only.
 name: Check data converters
 on:
   pull_request_target:
+    branches: ['qa/release/4.0.0', 'release/4.0.0']
     paths: ['VENDORS/**']
 permissions:
   contents: read
